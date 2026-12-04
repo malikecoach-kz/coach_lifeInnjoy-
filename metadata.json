@@ -1,0 +1,6 @@
+{
+  "name": "COACH LIFE INNJOY — КЛаб",
+  "description": "Арт-завтраки и культурные лаборатории (КЛаб) с психологом Мадиной в Атырау. Живые встречи об искусстве, литературе и психологии с онлайн-записью.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
