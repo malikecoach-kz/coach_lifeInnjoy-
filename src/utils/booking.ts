@@ -183,3 +183,86 @@ export function buildIcsCalendarContent(
     'END:VCALENDAR',
   ].join('\r\n');
 }
+
+export const MADINA_TELEGRAM_HANDLE = 'coach_life_innjoy';
+
+export function buildTelegramBookingMessage(
+  booking: BookingRecord,
+  session: LabSession,
+): string {
+  const attendanceLabel =
+    booking.attendanceMode === 'gift' ? 'Открытка в подарок' : 'Приду сама';
+
+  const lines = [
+    'Новая запись на арт-завтрак КЛаб (COACH LIFE INNJOY)',
+    `Код записи: ${booking.code}`,
+    `Встреча: ${session.roman}. ${session.title} (${session.formatLabel})`,
+    `Когда: ${session.dateLabel}, ${session.timeLabel}`,
+    `Место: ${session.venue}`,
+    `Участник: ${booking.name}`,
+    `Контакт: ${booking.contact}`,
+    `Формат: ${attendanceLabel}`,
+  ];
+
+  if (booking.note.trim()) {
+    lines.push(`Пожелание: ${booking.note.trim()}`);
+  }
+
+  return lines.join('\n');
+}
+
+export function buildTelegramChatUrl(
+  booking: BookingRecord,
+  session: LabSession,
+  handle: string = MADINA_TELEGRAM_HANDLE,
+): string {
+  const cleanedHandle = handle.replace(/^@/, '').replace(/[^a-zA-Z0-9_]/g, '');
+  const safeHandle = cleanedHandle.length >= 3 ? cleanedHandle : MADINA_TELEGRAM_HANDLE;
+
+  const attendanceLabel =
+    booking.attendanceMode === 'gift' ? 'Открытка в подарок' : 'Приду сама';
+
+  const lines = [
+    'Здравствуйте, Мадина! Я записалась на встречу КЛаб:',
+    `Код: ${booking.code}`,
+    `Тема: ${session.roman}. ${session.title} (${session.dateLabel}, ${session.timeLabel})`,
+    `Имя: ${booking.name}`,
+    `Контакт: ${booking.contact}`,
+    `Формат: ${attendanceLabel}`,
+  ];
+
+  if (booking.note.trim()) {
+    lines.push(`Пожелание: ${booking.note.trim()}`);
+  }
+
+  return `https://t.me/${safeHandle}?text=${encodeURIComponent(lines.join('\n'))}`;
+}
+
+export function mergeBookingsIntoSessions(
+  initialSessions: LabSession[],
+  serverSessions: LabSession[],
+  confirmedBookings: BookingRecord[],
+): LabSession[] {
+  const localCountBySession = new Map<string, number>();
+  for (const booking of confirmedBookings) {
+    if (booking.status !== 'confirmed') continue;
+    localCountBySession.set(
+      booking.sessionId,
+      (localCountBySession.get(booking.sessionId) ?? 0) + 1,
+    );
+  }
+
+  return initialSessions.map((base) => {
+    const serverMatch = serverSessions.find((s) => s.id === base.id) ?? base;
+    const localExtra = localCountBySession.get(base.id) ?? 0;
+    const mergedBooked = Math.min(
+      base.capacity,
+      Math.max(serverMatch.bookedCount, base.bookedCount + localExtra),
+    );
+    return {
+      ...serverMatch,
+      bookedCount: mergedBooked,
+    };
+  });
+}
+

@@ -16,6 +16,7 @@ import {
   hasValidationErrors,
   validateBookingInput,
 } from './src/utils/booking.ts';
+import {sendBookingToTelegram} from './src/utils/telegramServer.ts';
 
 interface StoreState {
   sessions: LabSession[];
@@ -101,7 +102,7 @@ async function startServer() {
     res.json({bookings: matching});
   });
 
-  app.post('/api/bookings', (req, res) => {
+  app.post('/api/bookings', async (req, res) => {
     const body = req.body ?? {};
     const input = {
       name: typeof body.name === 'string' ? body.name : '',
@@ -141,9 +142,12 @@ async function startServer() {
     };
     saveStore(store);
 
+    const tgResult = await sendBookingToTelegram(record, chosenSession);
+
     res.status(201).json({
       booking: record,
       sessions: store.sessions,
+      telegramDelivered: tgResult.delivered,
     });
   });
 

@@ -1,8 +1,9 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {CalendarPlus, Check, Gift, Trash2, User} from 'lucide-react';
+import {CalendarPlus, Check, Gift, Send, Trash2, User} from 'lucide-react';
 import type {BookingRecord, LabSession} from '../data/klabCatalog';
 import {
   buildIcsCalendarContent,
+  buildTelegramChatUrl,
   formatSeatsLabel,
   getRemainingSeats,
   hasValidationErrors,
@@ -23,7 +24,7 @@ interface BookingPostcardProps {
     sessionId: string;
     attendanceMode: 'in-person' | 'gift';
     note: string;
-  }) => Promise<BookingRecord>;
+  }) => Promise<{booking: BookingRecord; telegramDelivered?: boolean}>;
   onCancelBooking: (bookingId: string) => Promise<void>;
 }
 
@@ -43,6 +44,7 @@ export const BookingPostcard: React.FC<BookingPostcardProps> = ({
   const [serverError, setServerError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [latestConfirmed, setLatestConfirmed] = useState<BookingRecord | null>(null);
+  const [latestTelegramDelivered, setLatestTelegramDelivered] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const confirmationRef = useRef<HTMLDivElement | null>(null);
 
@@ -79,14 +81,15 @@ export const BookingPostcard: React.FC<BookingPostcardProps> = ({
     setErrors({});
     setSubmitting(true);
     try {
-      const created = await onCreateBooking({
+      const result = await onCreateBooking({
         name,
         contact,
         sessionId: selectedSessionId,
         attendanceMode,
         note,
       });
-      setLatestConfirmed(created);
+      setLatestConfirmed(result.booking);
+      setLatestTelegramDelivered(Boolean(result.telegramDelivered));
       setName('');
       setContact('');
       setNote('');
@@ -225,6 +228,18 @@ export const BookingPostcard: React.FC<BookingPostcardProps> = ({
                               </div>
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
+                              {sess && (
+                                <a
+                                  href={buildTelegramChatUrl(bk, sess)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title="Написать Мадине в Telegram"
+                                  aria-label={`Написать Мадине в Telegram по записи ${bk.code}`}
+                                  className="p-2 rounded-full border border-[#4A3F35]/25 bg-[#FBF7EE] text-[#4A3F35] hover:bg-[#4A3F35] hover:text-[#FBF7EE] transition-colors"
+                                >
+                                  <Send className="w-4 h-4" />
+                                </a>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => handleDownloadIcs(bk)}
@@ -299,14 +314,27 @@ export const BookingPostcard: React.FC<BookingPostcardProps> = ({
                     </div>
 
                     <p className="text-[15px] text-[#6F6155] m-0">
-                      Я напишу вам лично и пришлю приглашение с деталями встречи.
+                      {latestTelegramDelivered
+                        ? 'Заявка уже отправлена Мадине в Telegram! При желании вы можете сразу открыть диалог по кнопке ниже.'
+                        : 'Место закреплено на открытке! Напишите Мадине в Telegram одним нажатием, чтобы сразу передать детали и получить приглашение.'}
                     </p>
 
                     <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                      {confirmedSession && (
+                        <a
+                          href={buildTelegramChatUrl(latestConfirmed, confirmedSession)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn btn-cta !py-3 !px-5 !text-[15px]"
+                        >
+                          <Send className="w-4 h-4" />
+                          Написать Мадине в Telegram
+                        </a>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleDownloadIcs(latestConfirmed)}
-                        className="btn btn-cta !py-3 !px-5 !text-[15px]"
+                        className="btn btn-out !py-3 !px-5 !text-[15px]"
                       >
                         <CalendarPlus className="w-4 h-4" />
                         Добавить в календарь

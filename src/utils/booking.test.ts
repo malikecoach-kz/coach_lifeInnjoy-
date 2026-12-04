@@ -4,6 +4,8 @@ import {KLAB_INITIAL_SESSIONS, type LabSession} from '../data/klabCatalog.ts';
 import {
   applyBookingToSessions,
   buildIcsCalendarContent,
+  buildTelegramBookingMessage,
+  buildTelegramChatUrl,
   cancelBookingFromSessions,
   createBookingRecord,
   formatSeatsLabel,
@@ -11,6 +13,7 @@ import {
   getRemainingSeats,
   hasValidationErrors,
   isValidContact,
+  mergeBookingsIntoSessions,
   validateBookingInput,
 } from './booking.ts';
 
@@ -115,3 +118,71 @@ test('createBookingRecord and buildIcsCalendarContent build valid record and ICS
   assert.match(ics, /SUMMARY:КЛаб LIFE INNJOY — II\. Внутренний дом/);
   assert.match(ics, /KLAB-II-007/);
 });
+
+test('buildTelegramBookingMessage and buildTelegramChatUrl format safe Telegram payloads', () => {
+  const session = KLAB_INITIAL_SESSIONS[0];
+  const record = createBookingRecord(
+    {
+      name: 'Марина',
+      contact: '+7 701 111 22 33',
+      sessionId: session.id,
+      attendanceMode: 'gift',
+      note: 'Кофе на овсяном молоке',
+    },
+    12,
+    session,
+    'bk-tg-1',
+    '2026-04-02T08:00:00.000Z',
+  );
+
+  const msg = buildTelegramBookingMessage(record, session);
+  assert.match(msg, /KLAB-I-012/);
+  assert.match(msg, /Искусство быть собой/);
+  assert.match(msg, /Открытка в подарок/);
+  assert.match(msg, /Кофе на овсяном молоке/);
+
+  const url = buildTelegramChatUrl(record, session, '@coach_life_innjoy');
+  assert.ok(url.startsWith('https://t.me/coach_life_innjoy?text='));
+  const decoded = decodeURIComponent(url.split('?text=')[1] ?? '');
+  assert.match(decoded, /KLAB-I-012/);
+  assert.match(decoded, /Марина/);
+
+  const fallbackUrl = buildTelegramChatUrl(record, session, 'javascript:alert(1)');
+  assert.ok(fallbackUrl.startsWith('https://t.me/'));
+});
+
+test('mergeBookingsIntoSessions preserves local bookings on stateless servers without double counting', () => {
+  const session = KLAB_INITIAL_SESSIONS[0]; // baseline bookedCount: 4
+  const b1 = createBookingRecord(
+    {name: 'Алия', contact: '@aliya', sessionId: session.id},
+    1,
+    session,
+    'id-1',
+  );
+  const b2 = createBookingRecord(
+    {name: 'Дана', contact: '@dana', sessionId: session.id},
+    2,
+    session,
+    'id-2',
+  );
+
+  // Stateless server returns baseline (4), local has 2 confirmed -> 6
+  const statelessMerged = mergeBookingsIntoSessions(
+    KLAB_INITIAL_SESSIONS,
+    KLAB_INITIAL_SESSIONS,
+    [b1, b2],
+  );
+  assert.equal(statelessMerged[0].bookedCount, 6);
+
+  // Express stateful server already has 6 -> stays 6 (no double count)
+  const expressSessions = KLAB_INITIAL_SESSIONS.map((s, idx) =>
+    idx === 0 ? {...s, bookedCount: 6} : s,
+  );
+  const statefulMerged = mergeBookingsIntoSessions(
+    KLAB_INITIAL_SESSIONS,
+    expressSessions,
+    [b1, b2],
+  );
+  assert.equal(statefulMerged[0].bookedCount, 6);
+});
+

@@ -4,7 +4,10 @@ import {
   type BookingRecord,
   type LabSession,
 } from './data/klabCatalog';
-import {getNearestAvailableSession} from './utils/booking';
+import {
+  getNearestAvailableSession,
+  mergeBookingsIntoSessions,
+} from './utils/booking';
 import {BookingPostcard} from './components/BookingPostcard';
 import {Footer, HostBioModal, PrivacyModal} from './components/FooterAndModals';
 import {Header} from './components/Header';
@@ -13,33 +16,75 @@ import {HostAndAudience} from './components/HostAndAudience';
 import {ProblemAndFormat} from './components/ProblemAndFormat';
 import {ThemesGallery} from './components/ThemesGallery';
 
-const STORAGE_KEY = 'klab_my_booking_ids';
+const BOOKINGS_STORAGE_KEY = 'klab_my_bookings';
+const LEGACY_IDS_STORAGE_KEY = 'klab_my_booking_ids';
 
-function readStoredBookingIds(): string[] {
+function readStoredBookings(): BookingRecord[] {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(BOOKINGS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is BookingRecord =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof item.id === 'string' &&
+        typeof item.sessionId === 'string' &&
+        item.status === 'confirmed',
+    );
   } catch {
     return [];
   }
 }
 
-function saveStoredBookingIds(ids: string[]): void {
+function saveStoredBookings(bookings: BookingRecord[]): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(ids));
+    window.localStorage.setItem(BOOKINGS_STORAGE_KEY, JSON.stringify(bookings));
+    window.localStorage.setItem(
+      LEGACY_IDS_STORAGE_KEY,
+      JSON.stringify(bookings.map((b) => b.id)),
+    );
   } catch {
     // Ignore storage quota issues
   }
 }
 
+function readLegacyBookingIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(LEGACY_IDS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+async function parseJsonSafely<T>(res: Response): Promise<T | null> {
+  try {
+    const text = await res.text();
+    if (!text) return null;
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
-  const [sessions, setSessions] = useState<LabSession[]>(KLAB_INITIAL_SESSIONS);
+  const [sessions, setSessions] = useState<LabSession[]>(() =>
+    mergeBookingsIntoSessions(
+      KLAB_INITIAL_SESSIONS,
+      KLAB_INITIAL_SESSIONS,
+      typeof window !== 'undefined' ? readStoredBookings() : [],
+    ),
+  );
   const [selectedSessionId, setSelectedSessionId] = useState<string>(
     KLAB_INITIAL_SESSIONS[0].id,
   );
-  const [myBookings, setMyBookings] = useState<BookingRecord[]>([]);
+  const [myBookings, setMyBookings] = useState<BookingRecord[]>(() =>
+    typeof window !== 'undefined' ? readStoredBookings() : [],
+  );
   const [hostModalOpen, setHostModalOpen] = useState(false);
   const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
   const [showStickyCta, setShowStickyCta] = useState(false);
@@ -48,37 +93,64 @@ export default function App() {
     let active = true;
 
     async function hydrate() {
+      const storedBookings = readStoredBookings();
+      const legacyIds = readLegacyBookingIds();
+      const lookupIds = Array.from(
+        new Set([...storedBookings.map((b) => b.id), ...legacyIds]),
+      );
+
+      let serverSessions = KLAB_INITIAL_SESSIONS;
       try {
         const res = await fetch('/api/sessions');
         if (res.ok) {
-          const data = (await res.json()) as {sessions?: LabSession[]};
-          if (active && Array.isArray(data.sessions) && data.sessions.length > 0) {
-            setSessions(data.sessions);
-            const firstAvailable = getNearestAvailableSession(data.sessions);
-            if (firstAvailable) {
-              setSelectedSessionId(firstAvailable.id);
-            }
+          const data = await parseJsonSafely<{sessions?: LabSession[]}>(res);
+          if (data && Array.isArray(data.sessions) && data.sessions.length > 0) {
+            serverSessions = data.sessions;
           }
         }
       } catch {
         // Fallback to initial sessions if offline
       }
 
-      const ids = readStoredBookingIds();
-      if (ids.length > 0) {
+      let activeBookings = storedBookings;
+      if (lookupIds.length > 0) {
         try {
           const bRes = await fetch(
-            `/api/bookings?ids=${encodeURIComponent(ids.join(','))}`,
+            `/api/bookings?ids=${encodeURIComponent(lookupIds.join(','))}`,
           );
           if (bRes.ok) {
-            const bData = (await bRes.json()) as {bookings?: BookingRecord[]};
-            if (active && Array.isArray(bData.bookings)) {
-              setMyBookings(bData.bookings);
+            const bData = await parseJsonSafely<{bookings?: BookingRecord[]}>(bRes);
+            if (bData && Array.isArray(bData.bookings) && bData.bookings.length > 0) {
+              const byId = new Map<string, BookingRecord>();
+              for (const b of bData.bookings) {
+                byId.set(b.id, b);
+              }
+              for (const b of storedBookings) {
+                if (!byId.has(b.id)) {
+                  byId.set(b.id, b);
+                }
+              }
+              activeBookings = Array.from(byId.values());
+              saveStoredBookings(activeBookings);
             }
           }
         } catch {
-          // Ignore hydration error
+          // Keep locally persisted bookings when serverless state is stateless
         }
+      }
+
+      if (!active) return;
+
+      const merged = mergeBookingsIntoSessions(
+        KLAB_INITIAL_SESSIONS,
+        serverSessions,
+        activeBookings,
+      );
+      setMyBookings(activeBookings);
+      setSessions(merged);
+      const firstAvailable = getNearestAvailableSession(merged);
+      if (firstAvailable) {
+        setSelectedSessionId(firstAvailable.id);
       }
     }
 
@@ -119,53 +191,70 @@ export default function App() {
     sessionId: string;
     attendanceMode: 'in-person' | 'gift';
     note: string;
-  }): Promise<BookingRecord> => {
+  }): Promise<{booking: BookingRecord; telegramDelivered?: boolean}> => {
     const res = await fetch('/api/bookings', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(payload),
     });
 
-    const data = (await res.json()) as {
+    const data = await parseJsonSafely<{
       booking?: BookingRecord;
       sessions?: LabSession[];
+      telegramDelivered?: boolean;
       error?: string;
+    }>(res);
+
+    if (!res.ok || !data?.booking) {
+      throw new Error(data?.error || 'Не удалось оформить запись.');
+    }
+
+    const updatedBookings = [data.booking, ...myBookings];
+    setMyBookings(updatedBookings);
+    saveStoredBookings(updatedBookings);
+
+    const baseServerSessions = Array.isArray(data.sessions) ? data.sessions : sessions;
+    setSessions(
+      mergeBookingsIntoSessions(
+        KLAB_INITIAL_SESSIONS,
+        baseServerSessions,
+        updatedBookings,
+      ),
+    );
+
+    return {
+      booking: data.booking,
+      telegramDelivered: data.telegramDelivered,
     };
-
-    if (!res.ok || !data.booking) {
-      throw new Error(data.error || 'Не удалось оформить запись.');
-    }
-
-    if (Array.isArray(data.sessions)) {
-      setSessions(data.sessions);
-    }
-
-    setMyBookings((prev) => [data.booking!, ...prev]);
-    const existingIds = readStoredBookingIds();
-    saveStoredBookingIds([data.booking.id, ...existingIds]);
-
-    return data.booking;
   };
 
   const handleCancelBooking = async (bookingId: string): Promise<void> => {
     const res = await fetch(`/api/bookings/${encodeURIComponent(bookingId)}`, {
       method: 'DELETE',
     });
-    const data = (await res.json()) as {
+    const data = await parseJsonSafely<{
       cancelledId?: string;
       sessions?: LabSession[];
       error?: string;
-    };
-    if (!res.ok) {
-      throw new Error(data.error || 'Не удалось отменить запись.');
+    }>(res);
+    if (!res.ok && res.status !== 404) {
+      throw new Error(data?.error || 'Не удалось отменить запись.');
     }
 
-    if (Array.isArray(data.sessions)) {
-      setSessions(data.sessions);
-    }
-    setMyBookings((prev) => prev.filter((b) => b.id !== bookingId));
-    const remainingIds = readStoredBookingIds().filter((id) => id !== bookingId);
-    saveStoredBookingIds(remainingIds);
+    const remainingBookings = myBookings.filter((b) => b.id !== bookingId);
+    setMyBookings(remainingBookings);
+    saveStoredBookings(remainingBookings);
+
+    const serverSessions = Array.isArray(data?.sessions)
+      ? data.sessions
+      : KLAB_INITIAL_SESSIONS;
+    setSessions(
+      mergeBookingsIntoSessions(
+        KLAB_INITIAL_SESSIONS,
+        serverSessions,
+        remainingBookings,
+      ),
+    );
   };
 
   return (
